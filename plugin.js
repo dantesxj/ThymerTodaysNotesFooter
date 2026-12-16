@@ -3113,10 +3113,11 @@ class Plugin extends AppPlugin {
     }
 
     const record = panel?.getActiveRecord?.();
-    if (!record)  { this._disposePanel(panelId); return; }
-
-    const journalDate = this._journalDayKeyFromRecord(record);
+    // Host dayKey can be valid while getActiveRecord briefly blips null mid day-flip.
+    const journalDate = this._resolveJournalDayKey(record);
     if (!journalDate) { this._disposePanel(panelId); return; }
+    // No record yet and nothing mounted — wait for the next navigated event.
+    if (!record && !this._panelStates.get(panelId)) return;
 
     let state = this._panelStates.get(panelId);
     const dateChanged = state?.journalDate !== journalDate;
@@ -4847,6 +4848,30 @@ class Plugin extends AppPlugin {
   // Utilities
   // =========================================================================
 
+  /** Normalize host day keys (`YYYY-MM-DD` or `YYYYMMDD`) to `YYYYMMDD`. */
+  _normalizeDayKeyToYyyymmdd(raw) {
+    const s = String(raw || '').trim();
+    if (/^\d{8}$/.test(s)) return s;
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? `${m[1]}${m[2]}${m[3]}` : null;
+  }
+
+  /**
+   * Displayed journal/dashboard day from JHS / Dash (same source Dash uses via onDay).
+   * Prefer this over a possibly-lagging active record during day flips.
+   */
+  _displayedHostDayKeyYyyymmdd() {
+    try {
+      const fromJhs = this._normalizeDayKeyToYyyymmdd(globalThis.__dawnJhsShell?.getDayKey?.());
+      if (fromJhs) return fromJhs;
+    } catch (_) {}
+    try {
+      const fromDash = this._normalizeDayKeyToYyyymmdd(globalThis.__dawnDash?.getDayKey?.());
+      if (fromDash) return fromDash;
+    } catch (_) {}
+    return null;
+  }
+
   /** YYYYMMDD for real journal pages only — do not infer from record GUID (false positives on normal notes). */
   _journalDayKeyFromRecord(record) {
     if (!record) return null;
@@ -4860,6 +4885,14 @@ class Plugin extends AppPlugin {
       }
     } catch (_) {}
     return null;
+  }
+
+  /**
+   * Day TN queries against: displayed JHS/Dash day first, then active journal record.
+   * Keeps Today's Notes aligned with the home dashboard day during flips.
+   */
+  _resolveJournalDayKey(record) {
+    return this._displayedHostDayKeyYyyymmdd() || this._journalDayKeyFromRecord(record);
   }
 
   _loadBool(key, def) {
